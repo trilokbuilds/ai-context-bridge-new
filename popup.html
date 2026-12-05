@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Context Bridge</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f5f5f7;
+        --card: #ffffff;
+        --ink: #1d1d1f;
+        --muted: #6e6e73;
+        --accent: #0071e3;
+        --accent-hover: #005bb5;
+        --accent-soft: #eaf3ff;
+        --line: #dedee3;
+        --danger: #b43e2f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 385px;
+        margin: 0;
+        padding: 15px;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          13px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      button,
+      textarea,
+      select,
+      input {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 11px;
+      }
+      .mark {
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #fff;
+      }
+      h1 {
+        font-size: 17px;
+        margin: 0;
+        font-weight: 700;
+      }
+      .tagline {
+        margin: 1px 0 0;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .pill {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        background: #fff;
+      }
+      .pill.ready {
+        color: var(--accent);
+        background: var(--accent-soft);
+        border-color: #c7ddf5;
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #b0b8b3;
+      }
+      .pill.ready .dot {
+        background: #2ea36f;
+      }
+      .project-bar {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        background: var(--accent-soft);
+        border: 1px solid #dedee3;
+        border-radius: 10px;
+        padding: 7px 11px;
+        margin-bottom: 11px;
+        font-size: 12px;
+      }
+      .project-bar span {
+        color: var(--muted);
+      }
+      .project-bar input {
+        border: 0;
+        background: transparent;
+        color: var(--ink);
+        font-weight: 650;
+        width: 100%;
+        outline: none;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 13px;
+        margin-bottom: 11px;
+      }
+      .card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px;
+      }
+      .step-title {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-weight: 700;
+        font-size: 13px;
+      }
+      .step-num {
+        width: 21px;
+        height: 21px;
+        border-radius: 50%;
+        background: var(--accent-soft);
+        color: var(--accent);
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .capture-row {
+        display: flex;
+        gap: 7px;
+        margin-bottom: 8px;
+      }
+      select {
+        flex: 1;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 7px 9px;
+        background: #fff;
+        color: var(--ink);
+        font-size: 11.5px;
+        font-weight: 500;
+      }
+      .btn-capture {
+        background: var(--accent);
+        color: #fff;
+        border: 0;
+        border-radius: 9px;
+        padding: 7px 13px;
+        font-size: 12px;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+      .btn-capture:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+      textarea {
+        width: 100%;
+        resize: vertical;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #fafafa;
+        color: var(--ink);
+        padding: 9px 10px;
+        font-size: 11.5px;
+        line-height: 1.45;
+      }
+      #chatSnapshot {
+        min-height: 84px;
+      }
+      #businessContext {
+        min-height: 74px;
+      }
+      .meta-row {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 5px;
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+      .auto-tag {
+        font-size: 10.5px;
+        color: var(--accent);
+        background: var(--accent-soft);
+        padding: 3px 8px;
+        border-radius: 7px;
+        font-weight: 600;
+      }
+      .bottom-actions {
+        display: flex;
+        gap: 8px;
+      }
+      .btn-secondary {
+        flex: 1;
+        padding: 10px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .btn-primary {
+        flex: 1.25;
+        padding: 10px;
+        border-radius: 10px;
+        border: 0;
+        background: var(--accent);
+        color: #fff;
+        font-size: 12px;
+        font-weight: 650;
+      }
+      #status {
+        margin: 8px 0 0;
+        text-align: center;
+        font-size: 11px;
+        color: var(--muted);
+        min-height: 16px;
+      }
+      #status[data-kind="error"] {
+        color: var(--danger);
+        font-weight: 600;
+      }
+      #status[data-kind="success"] {
+        color: var(--accent);
+        font-weight: 600;
+      }
+    
+      body{width:400px;padding:20px;letter-spacing:-.15px}header{margin-bottom:20px}.mark{width:42px;height:42px;background:transparent}.mark svg{width:42px;height:42px}h1{font-size:18px;letter-spacing:-.5px}.tagline{font-size:12px;margin-top:3px}.project-bar{background:#ebebef;border:0;padding:10px 12px;border-radius:12px}.project-bar label{font-size:9px;letter-spacing:1px;font-weight:700;color:var(--muted)}.card{border:0;border-radius:18px;padding:16px;box-shadow:0 2px 10px #00000006;margin-bottom:14px}.card-header{margin-bottom:12px}.step-title{font-size:14px}.step-num{background:#f0f0f3;color:#6e6e73}.capture-row{gap:8px}button,select{min-height:36px}select{min-width:0}.card>label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);margin:10px 0}.card>label:first-of-type{justify-content:flex-start}input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px}.card>label select{flex:0 1 145px}textarea{font-size:12px;line-height:1.6;padding:12px;border-radius:12px}.meta-row{flex-direction:column;gap:3px;font-size:10px}.auto-tag{font-size:9px;padding:4px 6px}.bottom-actions button{min-height:42px;border-radius:12px}.btn-primary:hover:not(:disabled){background:var(--accent-hover)}.btn-secondary:hover{background:#ededf0}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #80baff;outline-offset:2px}#status{line-height:1.5;margin-top:12px}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="mark" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="b" x2="0.8" y2="1"><stop stop-color="#319bff"/><stop offset="1" stop-color="#0055c8"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="17" fill="url(#b)"/><path d="M17 43V30a15 15 0 0 1 30 0v13M17 33h30M25 33v10m14-10v10" fill="none" stroke="white" stroke-width="4" stroke-linecap="round"/></svg>
+      </div>
+      <div>
+        <h1>Context Bridge</h1>
+        <p class="tagline">Continue where you left off.</p>
+      </div>
+      <div class="pill" id="connection">
+        <span id="providerName">Checking…</span>
+      </div>
+    </header>
+
+    <div class="project-bar">
+      <label for="projectName">PROJECT</label>
+      <input
+        id="projectName"
+        type="text"
+        value="ContextBridge"
+        placeholder="Project name..."
+      />
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div class="step-title">
+          <span class="step-num">1</span><span>Capture conversation</span>
+        </div>
+      </div>
+      <div class="capture-row">
+        <select id="messageLimit" aria-label="Messages to capture">
+          <option value="12">Last 12 messages (fast)</option>
+          <option value="4">Last 4 messages</option>
+          <option value="all">All loaded messages</option>
+        </select>
+        <button class="btn-capture" id="captureBtn" disabled>
+          ↓ Capture chat
+        </button>
+      </div>
+      <label><input type="checkbox" id="compactConversation"> Compact conversation (local rules)</label>
+      <label>Copy / Insert format <select id="exportFormat"><option value="readable">Readable text</option><option value="markdown">Markdown</option></select></label>
+      <textarea
+        aria-label="Captured conversation" id="chatSnapshot"
+        placeholder="Captured chat will appear here..."
+      ></textarea>
+      <div class="meta-row">
+        <span id="captureMeta">Floating icon is also active on AI tabs.</span>
+        <span id="charCount" style="white-space:pre-line"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div class="step-title">
+          <span class="step-num">2</span><span>Project context</span>
+        </div>
+        <span class="auto-tag">✨ Auto-filled from chat</span>
+      </div>
+      <textarea
+        aria-label="Project context" id="businessContext"
+        placeholder="Auto-generated when you capture a chat. You can also edit it here."
+      ></textarea>
+    </section>
+
+    <div class="bottom-actions">
+      <button class="btn-secondary" id="copyPromptBtn">📋 Verify & Copy</button>
+      <button class="btn-primary" id="injectBtn" disabled>
+        Insert into AI →
+      </button>
+    </div>
+
+    <p id="status" role="status">Review in the chat, then send.</p>
+    <script src="preservation.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

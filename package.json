@@ -1,0 +1,8 @@
+{
+  "name": "ai-context-bridge",
+  "version": "2.5.1",
+  "description": "Capture conversations and code, then carry verified context files between ChatGPT, Gemini, and Claude.",
+  "scripts": {
+    "test": "node --test tests/preservation.test.cjs"
+  }
+}

@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+desktop.ini
+node_modules/
+*.log
+*.zip
+*.crx
+*.pem
+.env
+.env.*
