@@ -2,9 +2,14 @@
 Thumbs.db
 desktop.ini
 node_modules/
+.compression-venv/
+.compression-runtime/
+__pycache__/
+*.pyc
 *.log
 *.zip
 *.crx
 *.pem
 .env
 .env.*
+

@@ -1,42 +1,17 @@
 # AI Context & Team Bridge
 
-A local, deterministic Chromium (Manifest V3) extension for capturing conversations and code from **ChatGPT**, **Gemini**, and **Claude**, verifying integrity with SHA-256 hashes, and transferring context as clean `.txt` or `.md` handoff files.
+A Chromium extension for capturing conversations from ChatGPT, Gemini and Claude and attaching the captured context as a Markdown file.
 
-## Key Features
+## Use
 
-- **Cross-provider support**: Runs on `chatgpt.com`, `chat.openai.com`, `gemini.google.com`, and `claude.ai` from both the extension popup and a draggable Shadow DOM floating widget.
-- **Zero-API deterministic preservation**: Extracts prose, tables, lists, and code blocks locally (`preservation.js`), seals protected segments with SHA-256 hashes, and verifies exports against the captured DOM before copying or attaching.
-- **File-based insertion (`Insert into AI →`)**: Packages the verified handoff into an in-memory `.txt` (Readable) or `.md` (Markdown) `File` (`<project>-context.*` or `<project>-compact.*`) and attaches it via `<input type="file">`, `paste`, or `drop` without overwriting text already typed in the prompt box.
-- **Safe local compaction**: Optional **Compact conversation** mode removes routine filler and duplicate sentences while preserving protected code blocks, technical lines, and critical instructions, displaying character and estimated token savings.
-- **Verify & Copy**: Copies the verified export to the clipboard and checks clipboard read-back when permission is already granted.
+1. Load this folder as an unpacked extension in your browser's extension page.
+2. Refresh the conversation tab after reloading the extension.
+3. Choose Last 4, Last 12 or All messages, then Capture chat.
+4. Review the numbered messages in Readable text or Markdown, edit the project context if needed, and use Save Markdown or Insert into AI. The file is attached for you to review and send; it is not sent automatically.
+5. Gemini and Claude also offer View inserted file. PDF, image and other file contents are not copied; upload those originals in the destination chat.
 
-## Project Structure
+Capture reads the loaded conversation and attempts to load earlier history. If pages do not overlap, the capture reports a possible gap. Exact code and captured text are checked against the saved original during export and insertion. This internal integrity check does not prove that the provider loaded all history.
 
-- `manifest.json` — Chrome/Chromium Manifest V3 extension configuration (`v2.5.1`).
-- `preservation.js` — Local DOM extraction, SHA-256 sealing/verification, compaction, readable formatting, and filename generation.
-- `content.js` — Provider DOM capture, file-attachment injection, message listener, and floating Shadow DOM widget.
-- `popup.html` / `popup.js` — Extension popup UI for capturing, reviewing, formatting, copying, and inserting context.
-- `tests/preservation.test.cjs` — Zero-dependency Node.js test suite covering preservation, compaction, and mocked-DOM file attachment.
-- `tests/seven-block-chat.json` — Multi-language code-block test fixture.
+Verify and Compact have been removed, along with the local compression model, native host and startup scripts. Existing compact captures return to their saved full text when the extension is reloaded. Reload the unpacked extension and refresh each open AI tab after updating.
 
-## Install Unpacked Extension (Chrome / Brave / Edge)
-
-1. Clone or download this repository.
-2. Open `chrome://extensions` (or `brave://extensions`).
-3. Enable **Developer mode**.
-4. Click **Load unpacked** and select the project directory.
-5. Open a conversation on ChatGPT, Gemini, or Claude, click **↓ Capture chat**, then use **Verify & Copy** or **Insert into AI →**.
-
-## Running Tests
-
-Requires **Node.js** (uses built-in `node:test`, `node:assert/strict`, `node:crypto`, and `node:vm` — no external dependencies required).
-
-```bash
-npm test
-```
-
-Or directly:
-
-```bash
-node --test tests/preservation.test.cjs
-```
+Run `npm ci` and `npm test` to build the local Markdown viewer and test the remaining controls and capture format.

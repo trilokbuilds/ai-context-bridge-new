@@ -1,7 +1,7 @@
 (() => {
   const key = "__contextBridgeV2";
   const uiCleanup = [];
-  let retired = false, floatingHost = null, ownedListener = null, ownedStorageListener = null;
+  let retired = false, floatingRoot = null, ownedListener = null, ownedStorageListener = null;
   const reloadMessage = "Extension was reloaded/updated. Open the extension popup and click Capture to reconnect. If needed, reload the AI tab once.";
   const runtimeAlive = () => {
     try { return !retired && Boolean(chrome.runtime?.id); } catch (_) { return false; }
@@ -9,7 +9,7 @@
   function retire() {
     retired = true;
     uiCleanup.splice(0).forEach(cleanup=>cleanup());
-    const shadow = floatingHost?.shadowRoot;
+    const shadow = floatingRoot;
     const status = shadow?.getElementById("st");
     if (status) {status.textContent = reloadMessage;status.className = "status err";}
     shadow?.querySelectorAll("button, input, select, textarea").forEach(el => { el.disabled = true; });
@@ -21,7 +21,7 @@
   }
   function report(error) {
     if (!runtimeAlive() || /context invalidated/i.test(error?.message || "")) { retire(); return; }
-    const status = floatingHost?.shadowRoot?.getElementById("st");
+    const status = floatingRoot?.getElementById("st");
     if (status) {status.textContent = error?.message || "Extension operation failed.";status.className = "status err";}
   }
   const localGet = async (keys, callback) => {
@@ -81,8 +81,8 @@
   const claudeAssistant = '[data-testid="assistant-message"], .font-claude-message, .font-claude-response';
 
   function findMessageNodes(name, root) {
-    const usable = (el) => visible(el) &&
-      !el.closest('#cb-floating-host, nav, aside, [role="navigation"], [contenteditable="true"]');
+    const usable = (el) => !el.closest('[hidden], [aria-hidden="true"], #cb-floating-host, nav, aside, [role="navigation"], [contenteditable="true"]') &&
+      getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
     if (name === "Gemini") {
       let nodes = Array.from(root.querySelectorAll("user-query, model-response")).filter(usable);
       if (!nodes.length) nodes = Array.from(root.querySelectorAll(
@@ -156,7 +156,7 @@
       nodes = nodes.filter(n => !nodes.some(other => n !== other && other.contains(n)));
     }
 
-    const extracted = nodes.map((node) => {
+    const extracted = nodes.map((node,index) => {
       const role = messageRole(node, name);
       let body = node;
       if (name === "Gemini") {
@@ -172,13 +172,224 @@
         )) body = bodies[0];
       }
       const segments = P.extract(body);
-      return { id: `m${nodes.indexOf(node) + 1}`, role, segments, rawDOMText: body.textContent || "",
-        source: { url: location.href, messageId: node.getAttribute("data-message-id") || node.id || null } };
+      // File-only user turns can have an empty text container. Keep their
+      // position and state explicitly that the file bytes are unavailable.
+      const fileNodes = role === 'user' ? Array.from(node.querySelectorAll(
+        '[data-testid*="file" i], [data-testid*="attachment" i], [class*="file-chip"], [class*="attachment"], [class*="file-preview"], [class*="file-container"], [class*="file-name"], a[download], a[href$=".pdf" i], img[alt], img[src]'
+      )).filter(el => !el.closest('nav, [role="menu"], [hidden], [aria-hidden="true"]') &&
+        getComputedStyle(el).display !== 'none' &&
+        !(el.matches('img') && (el.getAttribute('role') === 'presentation' ||
+          /avatar|profile|icon/i.test(el.getAttribute('class') || '') ||
+          (Number(el.getAttribute('width')) > 0 && Number(el.getAttribute('width')) <= 32 &&
+           Number(el.getAttribute('height')) > 0 && Number(el.getAttribute('height')) <= 32)))) : [];
+      const fileLabel = el => [el.getAttribute('aria-label'),el.getAttribute('title'),
+        el.getAttribute('alt'),el.getAttribute('download'),el.textContent].filter(Boolean).join(' ').trim();
+      const fileTypes = [...new Set(fileNodes.map(el => {
+        const label = fileLabel(el);
+        if (/\.pdf\b|\bpdf\b/i.test(label)) return 'PDF';
+        if (el.matches('img') || /\b(?:image|photo|picture)\b|\.(?:png|jpe?g|webp|gif)\b/i.test(label)) return 'photo';
+        // Empty attachment containers appear on ordinary Gemini user turns.
+        // Require a visible file label or an actual download link.
+        return /\.[a-z0-9]{2,8}(?:\s|$)|\b(?:uploaded file|attached file|attachment|upload file)\b/i.test(label) ||
+          el.matches('a[download]') ? 'file' : null;
+      }).filter(Boolean))];
+      const hasFileNotice = segments.some(s => s.visual || s.source === 'attachment label');
+      if (fileTypes.length && !hasFileNotice)
+        segments.push({kind:'prose',type:'text',text:'[Attachment: ' +
+          fileTypes.join(' and ') + '; upload the original in the destination chat.]',
+          language:null, filename:null, source:'attachment label'});
+      const attachmentTypes = fileTypes.length ? fileTypes :
+        segments.filter(s => s.visual || s.source === 'attachment label').map(s =>
+          /\.pdf\b|\bpdf\b/i.test(s.text) ? 'PDF' : s.visual ? 'photo' : 'file');
+      // data-testid describes a UI component. Claude reuses it on every
+      // message of the same role, so it can never identify an individual turn.
+      const clipped = Array.from(node.querySelectorAll(
+        '[class*="line-clamp"], [style*="line-clamp"], button, [role="button"]'
+      )).some(el => {
+        if (!visible(el) || el.closest('nav, [role="menu"], pre')) return false;
+        if (el.matches('button, [role="button"]')) {
+          const label = (el.getAttribute('aria-label') || el.textContent || '').trim();
+          return el.getAttribute('aria-expanded') !== 'true' &&
+            /^(?:read more|show (?:full|entire) (?:message|text)|expand (?:message|text)|show more text)$/i.test(label);
+        }
+        return el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2 &&
+          parseInt(getComputedStyle(el).webkitLineClamp,10) > 0;
+      });
+      return {id:'m' + (index + 1), role, segments, clipped,
+        attachmentTypes:[...new Set(attachmentTypes)],
+        source: {url:location.href, messageId:node.getAttribute('data-message-id') ||
+          node.querySelector('[data-message-id]')?.getAttribute('data-message-id') ||
+          node.closest('[data-chatgpt-search-unit-key]')?.getAttribute('data-chatgpt-search-unit-key') ||
+          node.id || null}};
     });
     return extracted.filter(m => m.segments.length);
   }
 
-  const formatHandoffPayload = P.handoff;
+
+  // Scrolling starts at the newest message and moves toward older pages.
+  // Match contiguous ranges, never individual repeated words like "OK".
+  // A shared turn ID can contain both a user prompt and an assistant reply.
+  function mergeHistory(history, batch, allowGap = true) {
+    const older = batch.map(message => ({
+      key: JSON.stringify([message.role, message.source?.messageId ||
+        message.segments.map(s => [s.kind, s.language, s.text])]),
+      message,
+    }));
+    if (!older.length) return true;
+    if (!history.length) { history.push(...older); return true; }
+    // Scroll anchoring can move a virtual window in either direction. Match
+    // the longest contiguous overlap anywhere, including a newer suffix.
+    let best = null;
+    for (let offset = 1 - older.length; offset < history.length; offset++) {
+      const start = Math.max(0,offset), end = Math.min(history.length,offset+older.length);
+      const count = end-start;
+      if (best && count <= best.count) continue;
+      let matches = true;
+      for (let i=start;i<end;i++) if (history[i].key !== older[i-offset].key) {matches=false;break;}
+      if (matches) best = {offset,count};
+    }
+    if (best) {
+      const merged=[];
+      for (let i=Math.min(0,best.offset);i<Math.max(history.length,best.offset+older.length);i++)
+        merged.push(older[i-best.offset] || history[i]);
+      history.splice(0,history.length,...merged);
+      return true;
+    }
+    // A partial render with familiar source IDs is not another page. Never
+    // append those messages a second time; retry after the page settles.
+    const known = new Set(history.filter(item=>item.message.source?.messageId).map(item=>item.key));
+    if (older.some(item=>item.message.source?.messageId && known.has(item.key))) return false;
+    // No anchor between pages. Retain both pages and flag possible gaps.
+    if (allowGap) history.unshift(...older);
+    return false;
+  }
+
+  async function scanHistory(name, mode, captureUrl, retry, deadline) {
+    const root = conversationRoot(name);
+    const first = findMessageNodes(name, root)[0];
+    const named = root.querySelector('[aria-label="Conversation"], .thread-scroll-container');
+    let scroller;
+    for (let el = first?.parentElement; el; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 2 && el.clientHeight &&
+          (el === named || el === document.scrollingElement || /auto|scroll/.test(getComputedStyle(el).overflowY))) {
+        scroller = el;
+        break;
+      }
+    }
+    scroller ||= first && named?.contains(first) ? named : null;
+    if (!scroller) {
+      if (loadingHistory() || !first) await sleep(550);
+      if (location.href !== captureUrl) throw Error('Chat changed while loading history.');
+      return {messages:messages(),complete:false,staticView:true};
+    }
+    const savedBottom = scroller.scrollHeight - scroller.scrollTop;
+    const history = [];
+    const move = top => scroller.scrollTo ? scroller.scrollTo({top,behavior:'instant'}) : scroller.scrollTop = top;
+    let gap = false, complete = false, topSince = null, nudged = false;
+    let lastHeight = 0, lastContent, dirty = true;
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(()=>{ dirty = true; }) : null;
+    observer?.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,
+      attributeFilter:['data-message-id','data-chatgpt-copy-code','data-code-block-source','data-chatgpt-search-unit-key','aria-hidden']});
+    try {
+      move(scroller.scrollHeight);
+      await sleep(350);
+      while (Date.now() < deadline) {
+        requireRuntime();
+        if (location.href !== captureUrl) throw Error('Chat changed while loading history. Capture again.');
+        if (!scroller.isConnected) break;
+        if (loadingHistory()) {
+          topSince = null;
+          await sleep(250);
+          continue;
+        }
+        const atTop = scroller.scrollTop <= 2;
+        const content = root.textContent;
+        const changed = lastHeight !== scroller.scrollHeight || lastContent !== content;
+        const count = history.length;
+        // Avoid extracting every code block again on each unchanged scroll step.
+        if (dirty || changed || !history.length || (atTop && topSince === null) || mode !== 'all') {
+          dirty = false;
+          let batch = messages();
+          if (!batch.length || !mergeHistory(history,batch,false)) {
+            // A virtual list may briefly unmount the intervening page.
+            await sleep(550);
+            if (location.href !== captureUrl) throw Error('Chat changed while loading history.');
+            batch = messages();
+            if (!batch.length || loadingHistory()) { topSince=null; continue; }
+            if (!mergeHistory(history,batch)) gap = true;
+          }
+        }
+        lastHeight = scroller.scrollHeight;
+        lastContent = content;
+        if (mode !== 'all' && history.length >= Number(mode)) break;
+        if (!atTop || changed || history.length !== count) {
+          topSince = null;
+          nudged = false;
+        }
+        if (atTop) {
+          topSince ??= Date.now();
+          const quiet = Date.now() - topSince;
+          if (quiet >= (retry ? 5500 : 4000)) {
+            const finalBatch = messages();
+            if (!finalBatch.length || loadingHistory()) { topSince = null; continue; }
+            if (!mergeHistory(history, finalBatch)) gap = true;
+            if (history.length !== count) { topSince = null; continue; }
+            complete = !gap;
+            break;
+          }
+          if (quiet >= 1500 && !nudged) {
+            nudged = true;
+            move(Math.min(120,scroller.clientHeight/3));
+            await sleep(180);
+            if (location.href !== captureUrl) throw Error('Chat changed while loading history.');
+            if (scroller.scrollHeight === lastHeight && root.textContent === content) move(0);
+          }
+        } else {
+          const step = Math.max(1,scroller.clientHeight * (retry ? 0.45 : 0.7));
+          move(Math.max(0,scroller.scrollTop - step));
+        }
+        await sleep(atTop || retry ? 400 : 250);
+      }
+      return {messages:history.map((item,index)=>({...item.message,id:'m'+(index+1)})),complete,gap,
+        interrupted:!complete && !gap && (mode === 'all' || history.length < Number(mode))};
+    } finally {
+      if (observer) observer.disconnect();
+      if (location.href === captureUrl) move(Math.max(0,scroller.scrollHeight - savedBottom));
+    }
+  }
+
+  let scanning = false;
+  async function collectHistory(name, mode, captureUrl, expected = []) {
+    if (scanning) throw Error('History is already being checked. Wait for it to finish.');
+    scanning = true;
+    try {
+      const deadline = Date.now() + 120000;
+      const first = await scanHistory(name, mode, captureUrl, false, deadline - 30000);
+      const actual = mode === 'all' ? first.messages : first.messages.slice(-Number(mode));
+      const differs = expected.length && (actual.length !== expected.length || !first.staticView &&
+        expected.some((m,i)=>canonical(m) !== canonical(actual[i])));
+      let previousCount = 0;
+      if (mode === 'all' && !expected.length && typeof localGet === 'function') {
+        const {captureMetadata:prev} = await localGet(['captureMetadata']);
+        if (prev?.scope === 'all' && prev.url === captureUrl.split(/[?#]/)[0] &&
+            !prev.scopeNotice && new URL(captureUrl).pathname !== '/') previousCount = prev.messages;
+      }
+      if (!first.interrupted && !first.gap && !differs && actual.length && actual.length >= previousCount &&
+          (mode === 'all' || actual.length >= Number(mode) || first.complete)) return first;
+      await sleep(550);
+      if (location.href !== captureUrl) throw Error('Chat changed while loading history.');
+      const second = await scanHistory(name, mode, captureUrl, true, deadline);
+      if (previousCount && (second.gap || second.interrupted))
+        throw Error('History still has a gap after retrying. Previous capture kept.');
+      if (second.messages.length < previousCount)
+        throw Error('Loaded only ' + second.messages.length + ' messages compared with ' + previousCount + ' last time. Previous capture kept. Check for missing history or a changed conversation branch.');
+      if (second.messages.length < first.messages.length && !expected.length)
+        return first.gap ? first : {...first, interrupted:true};
+      return second;
+    } finally { scanning = false; }
+  }
+
+  const canonical = message => JSON.stringify({role:message.role,segments:message.segments.map(s=>({kind:s.kind,text:s.text,language:s.language || ''}))});
 
   async function capture(req) {
     requireRuntime();
@@ -204,9 +415,7 @@
       const changed = nodes.length !== previousNodes.length ||
         nodes.some((node, i) => node !== previousNodes[i]) || text !== lastText;
       if (changed) { stableSince = Date.now(); previousNodes = nodes; lastText = text; }
-      const busy = Array.from(document.querySelectorAll(
-        'main [aria-busy="true"], model-response[aria-busy="true"], [data-testid="stop-button"], [aria-label="Stop generating"], [aria-label="Stop response"], [aria-label="Stop streaming"], .result-streaming',
-      )).some(visible);
+      const busy = loadingHistory();
       if (nodes.length && !busy && Date.now() - stableSince >= 450) { settled = true; break; }
       await sleep(140);
     }
@@ -217,7 +426,9 @@
       return { ok: false, error: "Chat is still loading or generating. Wait for it to finish, then capture again." };
     }
 
-    const found = messages();
+    const collected = await collectHistory(name, mode, captureUrl);
+    if (collected.interrupted || loadingHistory()) throw Error('History did not finish loading. The previous capture was kept.');
+    const found = collected.messages;
     if (!found.length) {
       return {
         ok: false,
@@ -227,53 +438,70 @@
 
     const selected = mode === "all" ? found : found.slice(-Number(mode));
     const captureId = crypto.randomUUID();
-    const original = {
-      schema: 1, id: captureId, provider: name,
+    let original = {
+      schema: 1, id: captureId, provider: name, captureScope: mode, preserveTurns:true,
       url: captureUrl, capturedAt: new Date().toISOString(), budget: max,
       messages: await P.sealMessages(selected, captureId), exportIds: [],
-      completeness: "Loaded DOM only; stable for 450ms, no recognized busy indicator. Unloaded history and unrecognized streaming cannot be verified."
+      completeness: collected.complete ? 'Reached the top of the loaded conversation.' : 'Loaded messages collected while scrolling; additional history may remain.'
     };
     // Export every selected message. The previous budget silently omitted history.
-    const compact = req?.compactConversation === true;
-    const truncated = false;
+    const compact = false;
     original.exportIds = selected.map(message => message.id);
     await P.verifySource(original);
-    original.budget = Math.max(max, P.render(original, compact).text.length,
-      P.render(original, false).text.length);
-    // The old Code + Prompts choice now uses safe compaction; it no longer
-    // drops assistant decisions/tests/errors through a fenced-code regex.
+    requireRuntime();
+    if (location.href !== captureUrl) {
+      return {ok:false,error:'Chat changed during capture. Capture the selected chat again.'};
+    }
     const snapshot = P.render(original, compact).text;
-    const verification = P.verify(snapshot, original, compact);
+    original.budget = Math.max(max, snapshot.length);
+    P.verify(snapshot, original, compact);
+    const verification = 'Export matches captured text.';
 
     const cleanTitle =
       document.title
         .replace(/\s*[-|–]\s*(ChatGPT|Gemini|Claude).*$/i, "")
         .trim() || document.title;
-    const visualCount = selected.reduce((count, message) => count + message.segments.filter(s => s.visual).length, 0);
+    const attachmentMessages = selected.filter(message => message.attachmentTypes?.length);
     const metadata = {
-      imageNotice: visualCount ? ` ${visualCount} visual item(s). Upload the originals in the destination chat.` : "",
+      imageNotice: attachmentMessages.length ? ` ${attachmentMessages.length} message(s) contain a PDF, photo or file. Upload the originals in the destination chat.` : "",
       provider: name,
       title: cleanTitle,
       url: location.href.split(/[?#]/)[0],
       capturedAt: new Date().toISOString(),
       messages: original.exportIds.length,
       loadedMessages: found.length,
-      truncated,
+      truncated: false,
       scope: rawMode,
-      scopeNotice: selected.length < found.length
-        ? " Select All loaded messages to include the earlier loaded messages." : "",
+      scopeNotice: collected.gap ? ' Loaded pages did not overlap. Some messages may be missing.' : selected.length < found.length
+        ? " Select All messages (load history) to include the earlier loaded messages." : "",
     };
-    const warningNodes=Array.from(conversationRoot(name).querySelectorAll('[aria-expanded="false"], [class*="line-clamp"], [data-state="closed"]'));
-    const clipped = warningNodes.some(el=>visible(el) && findMessageNodes(name,conversationRoot(name)).some(node=>node.contains(el)));
-    metadata.completenessWarning=clipped ? "Possible collapsed/clipped message. Expand it and recapture; completeness is not verified." : "Message completeness not verified; loaded DOM only.";
+    const clipped = selected.some(m=>m.clipped);
     const autoContext = `• Source: ${metadata.title} (${name})
 • Goal/current task: not inferred. Review the conversation below.
-• Capture: loaded messages only; ${metadata.messages} of ${found.length} loaded messages exported.${metadata.scopeNotice}${truncated ? " Older whole messages omitted at character limit; originals retained." : ""}
-• ${metadata.completenessWarning}\n• ${original.completeness}`;
-    return { ok: true, verification, snapshot, autoContext, metadata, original, compact };
+• Capture: loaded messages only; ${metadata.messages} of ${found.length} loaded messages exported.${metadata.scopeNotice}
+• Capture scope: ${clipped ? 'Some content may be collapsed. Expand it before capture.' : 'Available messages in the selected range. Review the capture before inserting.'}`;
+    // Only condense context created by this capture. Edited notes and any
+    // subsequent Verify result must survive the switch to Compact.
+    original.generatedContext = {
+      full: autoContext,
+      summary: name + ' \u00b7 ' + metadata.messages + '/' + found.length + ' loaded messages.',
+      warning: collected.gap ? ' Possible gap between loaded pages.' : clipped ? ' Some content may be collapsed.' : '',
+    };
+    return { ok: true, unverified:Boolean(collected.gap), verification, snapshot, autoContext, metadata, original, compact };
   }
 
+  const loadingHistory = () => Array.from(document.querySelectorAll(
+    'main [aria-busy="true"], model-response[aria-busy="true"], [data-testid="stop-button"], [aria-label="Stop generating"], [aria-label="Stop response"], [aria-label="Stop streaming"], .result-streaming'
+  )).some(visible);
+
   let inserting = false;
+  let insertedFile = null;
+  async function previewInsertedFile() {
+    const saved = insertedFile?.url === location.href ? insertedFile : (await localGet(['lastInsertedFile'])).lastInsertedFile;
+    if (!saved || saved.url !== location.href) throw Error('Insert a context file into this chat first.');
+    P.previewFile(document,saved);
+    return {ok:true,verification:'Opened ContextBridge file preview.'};
+  }
   const lastInsertion = new WeakMap();
   const MESSAGE_CONTAINER_SELECTOR = '[data-message-author-role], user-query, model-response, [data-testid="user-message"], [data-testid="assistant-message"]';
   const ATTACHMENT_SELECTOR = '[data-testid*="attachment"], [data-testid*="file"], [data-testid="file-thumbnail"], [class*="attachment"], [class*="file-chip"], [class*="file-card"], button[aria-label*="Remove" i], button[aria-label*="Delete" i], [role="progressbar"]';
@@ -302,10 +530,14 @@
     });
   }
 
-  function findFileInputs(scopes, file) {
+  function findFileInputs(scopes, file, box) {
+    const composerForm = box.closest("form");
     const inputs = [];
     const collect = (container) => {
       for (const el of container?.querySelectorAll?.('input[type="file"]') || []) {
+        // Never put a conversation in a different form (profile, search, etc.).
+        const form = el.form || el.closest("form");
+        if ((form && form !== composerForm) || el.closest('nav, aside, [role="navigation"]')) continue;
         if (!inputs.includes(el) && acceptsFile(el, file)) inputs.push(el);
       }
     };
@@ -320,7 +552,7 @@
     const ignored = (el) =>
       !el || el === box || box.contains?.(el) ||
       el.matches?.("input, textarea, select, script, style") ||
-      Boolean(el.closest?.("#cb-floating-host"));
+      Boolean(el.closest?.("#cb-floating-host, #cb-file-preview"));
     const stem = filename.replace(/\.[^.]+$/, "");
     const prefix = stem.length > 14 ? stem.slice(0, 14) : "";
     let chips = 0, named = 0;
@@ -396,7 +628,7 @@
     }
   }
 
-  async function attachViaDrop(box, file, scopes, filename, before) {
+  async function attachViaDrop(box, file, scopes, filename, before, ensureDestination) {
     if (typeof DragEvent !== "function" || typeof DataTransfer !== "function") return false;
     const targets = [];
     const addTarget = (el) => { if (el && !targets.includes(el)) targets.push(el); };
@@ -408,6 +640,7 @@
     addTarget(box);
     if (scopes.length) addTarget(scopes[scopes.length - 1]);
     for (const target of targets) {
+      ensureDestination();
       try {
         const dt = createFileDataTransfer(file);
         for (const type of ["dragenter", "dragover", "drop"]) {
@@ -427,7 +660,8 @@
   }
 
   async function insertDraft(text, options = {}) {
-    const saved = await localGet(["originalCapture", "compactConversation", "projectName", "exportFormat"]);
+    const destinationUrl = location.href;
+    const saved = await localGet(["originalCapture", "projectName"]);
     if (!provider())
       return { ok: false, error: "Open ChatGPT, Gemini, or Claude first." };
     if (typeof text !== "string" || !text.trim())
@@ -448,7 +682,7 @@
           visible(el) &&
           !el.disabled &&
           !el.readOnly &&
-          !el.closest("[inert], #cb-floating-host"),
+          !el.closest('[inert], #cb-floating-host, nav, aside, [role="navigation"], ' + MESSAGE_CONTAINER_SELECTOR),
       );
 
     if (!box)
@@ -460,13 +694,13 @@
     await P.verifySource(saved.originalCapture);
     const hasUnknownConfidence = saved.originalCapture.messages.some(m => m.segments.some(s => s.sourceConfidence === "unknown"));
 
-    const compact = Boolean(options.compact ?? saved.compactConversation);
-    const exportFormat = (options.exportFormat ?? saved.exportFormat) === "markdown" ? "markdown" : "readable";
+    const compact = false;
+    const exportFormat = 'markdown';
     const projectName = options.projectName ?? saved.projectName ?? "ContextBridge";
     const filename = P.handoffFilename(projectName, compact, exportFormat);
-    const mime = exportFormat === "markdown" ? "text/markdown" : "text/plain";
+    const mime = 'text/markdown';
     if (typeof File !== "function") {
-      return { ok: false, error: "File creation is unavailable here. Use Verify & Copy to transfer manually." };
+      return { ok: false, error: "File creation is unavailable here. Try inserting from another supported browser." };
     }
     const file = new File([text], filename, { type: mime });
     if (typeof file.text === "function") {
@@ -475,41 +709,56 @@
       if (!check.ok) return check;
     }
 
+    const ensureDestination = () => {
+      if (location.href !== destinationUrl || box.isConnected === false) throw Error("Chat changed. Check the attachment before trying again.");
+    };
+    ensureDestination();
     const scopes = composerScopes(box);
     const previous = lastInsertion.get(box);
-    if (previous?.text === text && previous?.filename === filename && previous.result?.ok &&
+    if (previous?.url === destinationUrl && previous.text === text && previous?.filename === filename && previous.result?.ok &&
         hasAttachmentChip(box, scopes, filename, previous.chipsBefore)) {
       return { ok: true, verification: `${filename} is already attached.` };
     }
 
     const before = attachmentSnapshot(box, scopes, filename);
     let attached = false;
-    for (const input of findFileInputs(scopes, file)) {
+    for (const input of findFileInputs(scopes, file, box)) {
+      ensureDestination();
       if (await attachViaInput(input, file, box, scopes, filename, before)) {
         attached = true;
         break;
       }
     }
-    if (!attached) attached = await attachViaPaste(box, file, scopes, filename, before);
-    if (!attached) attached = await attachViaDrop(box, file, scopes, filename, before);
+    if (!attached) {
+      ensureDestination();
+      attached = await attachViaPaste(box, file, scopes, filename, before);
+    }
+    if (!attached) {
+      ensureDestination();
+      attached = await attachViaDrop(box, file, scopes, filename, before, ensureDestination);
+    }
+    ensureDestination();
 
     if (!attached) {
       return {
         ok: false,
-        error: `Could not attach ${filename} automatically in this chat box. Click the chat's upload (+) button or use Verify & Copy to paste it.`,
+        error: `Could not attach ${filename} automatically in this chat box. Use Save Markdown in the editor, then upload the downloaded file.`,
       };
     }
 
-    const statusDetail = `Attached ${filename} (${compact ? "compacted" : "full"}; matches captured text).`;
+    const previewNotice = ['Gemini','Claude'].includes(provider()) ? ' Use View inserted file to inspect its contents.' : '';
+    const statusDetail = `Attached ${filename} (${compact ? "compacted" : "full"}; matches captured text).${previewNotice}`;
     const result = {
       ok: true,
       filename,
       unverified: hasUnknownConfidence,
       verification: hasUnknownConfidence
-        ? `UNKNOWN: Full source could not be confirmed. ${statusDetail}`
-        : `Attached ${filename} (${compact ? "compacted" : "full"}; file content verified).`,
+        ? `Original code or technical formatting could not be confirmed. ${statusDetail}`
+        : `Attached ${filename} (${compact ? "compacted" : "full"}; file content verified).${previewNotice}`,
     };
-    lastInsertion.set(box, { text, filename, chipsBefore: before.chips, result });
+    lastInsertion.set(box, { url:destinationUrl, text, filename, chipsBefore: before.chips, result });
+    insertedFile = {text,filename,url:location.href};
+    await localSet({lastInsertedFile:insertedFile});
     return result;
   }
 
@@ -518,10 +767,10 @@
     if (!provider() || document.getElementById("cb-floating-host")) return;
 
     const host = document.createElement("div");
-    floatingHost = host;
     host.id = "cb-floating-host";
     document.body.appendChild(host);
-    const shadow = host.attachShadow({ mode: "open" });
+    const shadow = host.attachShadow({mode:"closed"});
+    floatingRoot = shadow;
 
     shadow.innerHTML = `
       <style>
@@ -564,6 +813,7 @@
           margin-bottom: 7px; transition: background 0.15s;
         }
         .btn:disabled { opacity: 0.55; cursor: wait; }
+        .btn[hidden] { display: none; }
         .btn-cap { background: #0071e3; color: #fff; }
         .btn-cap:hover:not(:disabled) { background: #005bb5; }
         .btn-ins { background: #fff; color: #1d1d1f; border: 1px solid #dedee3; margin-bottom: 0; }
@@ -576,13 +826,52 @@
           background: #fff; color: #1d1d1f; font-size: 11px; line-height: 1.4;
         }
         textarea { min-height: 62px; resize: vertical; }
-        .copy-btn {
+        .verify-btn {
           margin-top: 7px; background: #eaf3ff; color: #0071e3; border: 1px solid #c7ddf5;
         }
         .status { font-size: 10.5px; color: #6e6e73; text-align: center; margin-top: 7px; min-height: 14px; }
         .status.ok { color: #0071e3; font-weight: 600; }
         .status.err { color: #b43e2f; font-weight: 600; }
-      .panel{border-radius:20px;padding:16px;box-shadow:0 12px 40px #00000026}.fab{border-radius:15px;background:linear-gradient(145deg,#319bff,#0055c8)}.top{padding-bottom:6px}.btn{min-height:38px}.icon-btn{width:30px;height:30px}input[type=checkbox]{width:14px;accent-color:#0071e3}button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #80baff;outline-offset:2px}@media(prefers-reduced-motion:reduce){*{transition:none!important}}</style>
+        .panel { width: 285px; border-radius: 17px; padding: 17px; background: #f6f5f2; color: #242335;
+          border-color: #e5e3ed; box-shadow: 0 16px 56px #24233526, 0 2px 8px #2423350d; }
+        .fab { border-radius: 14px; background: linear-gradient(145deg,#8277ed,#493dc3);
+          box-shadow: 0 4px 16px #5146c940; }
+        .fab:hover { background: #4137ad; }
+        .top { background: #f6f5f2; padding-bottom: 11px; border-bottom: 1px solid #e5e3ed; margin-bottom: 14px; }
+        .brand { font-size: 14px; letter-spacing: -.3px; gap: 9px; }
+        .brand-dot { background: #5146c9; width: 9px; height: 9px; border-radius: 3px; box-shadow: 0 0 0 4px #efedfc; }
+        .icon-btn { width: 30px; height: 30px; border-color: #e5e3ed; color: #696779; border-radius: 8px; }
+        .icon-btn:hover { background: #efedfc; color: #5146c9; }
+        select { min-height: 38px; border-color: #e5e3ed; color: #242335; padding: 9px 10px; }
+        .btn { min-height: 40px; padding: 10px 12px; border-radius: 10px; }
+        .btn-cap { background: #5146c9; }
+        .btn-cap:hover:not(:disabled) { background: #4137ad; }
+        .btn-ins { border-color: #d9d5e5; color: #453e62; }
+        .btn-ins:hover:not(:disabled) { background: #efedfc; border-color: #bcb4e8; color: #5146c9; }
+        .panel > label { display: flex; align-items: center; gap: 8px; margin: 3px 0 12px; padding: 10px;
+          border: 1px solid #e8e5f6; background: #f8f7fe; border-radius: 9px; color: #49435d; font-size: 11px; font-weight: 500; }
+        input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; margin: 0; accent-color: #5146c9; }
+        .editor { border-color: #e5e3ed; margin-top: 16px; padding-top: 12px; }
+        label { color: #696779; margin: 10px 0 6px; font-size: 11px; }
+        textarea, input:not([type=checkbox]) { background: #fff; color: #242335; border-color: #e5e3ed;
+          padding: 10px 11px; border-radius: 10px; font-size: 12px; line-height: 1.65; }
+        textarea::placeholder, input::placeholder { color: #757182; }
+        textarea { min-height: 85px; }
+        .status { color: #696779; font-size: 11px; line-height: 1.6; margin-top: 12px; overflow-wrap: anywhere; }
+        .status.ok { color: #246744; }
+        .status.err { color: #b5363c; }
+        #scopeNotice { font-size:11px; color:#774a0c; background:#fff6df; border-radius:8px; padding:8px; margin:0 0 10px; }
+        .preview-actions { display:flex; gap:6px; margin:8px 0; }
+        .preview-actions button { flex:1; margin:0; padding:6px 4px; min-height:32px; font-size:11px; }
+        .cb-reading-view { background: #fbfafc !important; border-color: #e5e3ed !important; }
+        .cb-reading-body { color: #242335; }
+        .cb-message-index { background: #efedfc !important; border-radius: 9px !important; }
+        .cb-message-index button { background: #fff !important; color: #5146c9 !important; border-color: #cfc9ee !important; font-size: 11px; }
+        .cb-reading-body section { border-left-color: #5146c9 !important; }
+        .cb-reading-body h3 { color: #5146c9 !important; }
+        button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible { outline:3px solid #a89ff0;outline-offset:3px; }
+        @media(prefers-reduced-motion:reduce) { * { transition:none!important; } }
+      </style>
       <div class="wrap" id="wrap">
         <div class="panel" id="panel">
           <div class="top">
@@ -595,21 +884,23 @@
           <select id="scopeSelect" title="Select messages to capture">
             <option value="12">Last 12 messages (fast)</option>
             <option value="4">Last 4 messages</option>
-            <option value="all">All loaded messages</option>
+            <option value="all">All messages (load history)</option>
           </select>
-          <label><input type="checkbox" id="compactConversation"> Compact conversation (local rules)</label>
-          <button class="btn btn-cap" id="capBtn">↓ Capture chat</button>
-          <button class="btn btn-ins" id="insBtn">Insert into AI →</button>
+          <div id="scopeNotice" role="status" hidden></div>
+          <button class="btn btn-cap" id="capBtn">Capture chat</button>
+          <button class="btn btn-ins" id="insBtn">Insert into AI ↗</button>
+          <button class="btn btn-ins" id="viewFileBtn" hidden>View inserted file</button>
 
           <div class="editor">
             <label>Project Name</label>
             <input id="projInput" type="text" placeholder="ContextBridge">
             <label>Auto Project Context (Editable)</label>
             <textarea id="ctxInput" placeholder="Auto-filled when you capture..."></textarea>
-            <label>Copy / Insert format <select id="exportFormat"><option value="readable">Readable text</option><option value="markdown">Markdown</option></select></label><label>Captured Chat Preview</label>
+            <label>View format <select id="exportFormat"><option value="readable">Readable text</option><option value="markdown">Markdown</option></select></label><label>Captured chat</label>
             <textarea id="snapInput" placeholder="Captured messages appear here..."></textarea>
-            <div id="compactStats" style="white-space:pre-line;font-size:12px"></div>
-            <button class="btn copy-btn" id="copyBtn">📋 Verify & Copy</button>
+            <div class="preview-actions">
+              <button class="btn btn-ins" id="saveBtn" title="Download the same Markdown file used for insertion">Save Markdown</button>
+            </div>
           </div>
           <div class="status" id="st">Auto-context active</div>
         </div>
@@ -636,26 +927,48 @@
       st.className = `status ${kind}`;
     };
 
-    const syncFromStorage = () => {
-      localGet(
-        ["projectName", "businessContext", "chatSnapshot", "messageLimit", "compactConversation", "exportFormat", "originalCapture"],
-        (data) => {
-          $s("exportFormat").value=data.exportFormat === "markdown" ? "markdown" : "readable";
-          $s("compactConversation").checked = Boolean(data.compactConversation);
-          projInput.value = data.projectName || "ContextBridge";
-          ctxInput.value = data.businessContext || "";
-          snapInput.value = data.chatSnapshot || "";
-          $s("compactStats").textContent = P.compactStats(data.originalCapture, snapInput.value, data.compactConversation, $s("exportFormat").value);
-          P.updateOutline(snapInput, $s("exportFormat").value);
-          if (["4", "12", "all", "code"].includes(data.messageLimit))
-            scopeSelect.value = data.messageLimit === "code" ? "all" : data.messageLimit;
-        },
-      ).catch(report);
+    const keys = ["projectName","businessContext","chatSnapshot","messageLimit","compactConversation","exportFormat","originalCapture"];
+    let syncVersion = 0, shownCapture = null, outlineValue, outlineFormat;
+    const syncFromStorage = async () => {
+      const version = ++syncVersion;
+      const data = await localGet(keys);
+      if (version !== syncVersion || !panel.classList.contains("open")) return;
+      shownCapture = data.originalCapture?.id;
+      const format = data.exportFormat === 'markdown' ? 'markdown' : 'readable';
+      $s("exportFormat").value = format;
+      if (projInput.value !== data.projectName) projInput.value = data.projectName ?? "ContextBridge";
+      if (ctxInput.value !== data.businessContext) ctxInput.value = data.businessContext || "";
+      const value = data.originalCapture && data.compactConversation
+        ? P.render(data.originalCapture).text : data.chatSnapshot || "";
+      if (data.compactConversation) localSet({chatSnapshot:value,compactConversation:false}).catch(report);
+      P.setSnapshot(snapInput,value);
+      if (panel.classList.contains("expanded") && (outlineValue !== value || outlineFormat !== format)) {
+        P.updateOutline(snapInput,format);
+        outlineValue = value;
+        outlineFormat = format;
+      }
+      if (["4","12","all","code"].includes(data.messageLimit)) {
+        scopeSelect.value = data.messageLimit === "code" ? "all" : data.messageLimit;
+      }
+      const notice = $s("scopeNotice");
+      notice.textContent = P.scopeNotice(data.originalCapture,scopeSelect.value);
+      notice.hidden = !notice.textContent;
     };
-    syncFromStorage();
-    globalThis.__contextBridgeStorageListener = syncFromStorage;
-    ownedStorageListener = syncFromStorage;
-    try { chrome.storage.onChanged.addListener(syncFromStorage); } catch (error) { report(error); return; }
+    $s('viewFileBtn').hidden = !['Gemini','Claude'].includes(provider());
+    // Closed widgets do not need a copy of a different tab's capture.
+    // Only a matching attachment needs a click handler.
+    localGet(['lastInsertedFile'],data=>{
+      if (!insertedFile && data.lastInsertedFile?.url === location.href) insertedFile = data.lastInsertedFile;
+    }).catch(report);
+    const storageChanged = (changes,area) => {
+      if (area !== 'local') return;
+      const file = changes.lastInsertedFile?.newValue;
+      if (file?.url === location.href) insertedFile = file;
+      if (panel.classList.contains("open") && keys.some(key=>key in changes)) syncFromStorage().catch(report);
+    };
+    globalThis.__contextBridgeStorageListener = storageChanged;
+    ownedStorageListener = storageChanged;
+    try { chrome.storage.onChanged.addListener(storageChanged); } catch (error) { report(error); return; }
 
     const wrap=$s("wrap");
     let panelPlaced=false,activeDrag=null,suppressIconClick=false;
@@ -665,6 +978,7 @@
     const fitPanel=()=>{const r=panel.getBoundingClientRect(),size=panelSize();place(panel,r.left,r.top,size.width,size.height);};
     const showPanel=()=>{
       panel.classList.add("open");
+      syncFromStorage().then(()=>{if(panel.classList.contains("open"))fitPanel();}).catch(report);
       if(!panelPlaced){const r=fab.getBoundingClientRect(),size=panelSize();place(panel,r.right-size.width,r.top-size.height-10,size.width,size.height);panelPlaced=true;}else fitPanel();
     };
     const startDrag=(event,element)=>{
@@ -688,7 +1002,11 @@
     for(const handle of [fab,header]){bind(handle,"pointermove",moveDrag);bind(handle,"pointerup",endDrag);bind(handle,"pointercancel",event=>{endDrag(event);suppressIconClick=true;});}
     bind(fab,"click",()=>{if(suppressIconClick){suppressIconClick=false;return;}if(panel.classList.contains("open"))panel.classList.remove("open");else showPanel();});
     bind($s("closeBtn"),"click",()=>panel.classList.remove("open"));
-    bind($s("expandBtn"),"click",()=>{panel.classList.toggle("expanded");fitPanel();});
+    bind($s('viewFileBtn'),'click',async()=>{
+      try { await previewInsertedFile(); }
+      catch (error) { setStatus(error.message,'err'); }
+    });
+    bind($s("expandBtn"),"click",()=>{panel.classList.toggle("expanded");fitPanel();syncFromStorage().catch(report);});
     // A scroll is not a click: no scroll or wheel handler dismisses the panel.
     let outsideGesture=null;
     const outsideStart=event=>{outsideGesture=event.composedPath().includes(host)?null:{x:event.clientX,y:event.clientY,scrolled:false};};
@@ -697,6 +1015,24 @@
     const outside=event=>{if(!event.composedPath().includes(host) && !activeDrag && !outsideGesture?.scrolled)panel.classList.remove("open");outsideGesture=null;};
     const resize=()=>{const r=wrap.getBoundingClientRect();place(wrap,r.left,r.top,44,44);if(panel.classList.contains("open"))fitPanel();};
     const events=[[document,"click",outside,false],[document,"pointerdown",outsideStart,true],[document,"pointermove",outsideMove,true],[document,"scroll",scrolled,true],[document,"wheel",scrolled,true],[window,"resize",resize,false]];
+    const attachmentPreview = event => {
+      if (!['Gemini','Claude'].includes(provider()) || !insertedFile) return;
+      const chip = P.attachmentTarget(event.target, insertedFile.filename);
+      if (!chip) return;
+      if (insertedFile.url !== location.href) {
+        // A send may assign a new conversation URL; ordinary navigation must
+        // not make an old preview replace a different chat's attachment.
+        const source = new URL(insertedFile.url);
+        const current = new URL(location.href);
+        if (source.origin !== current.origin || !['/','/app','/app/','/new'].includes(source.pathname)) return;
+        insertedFile = {...insertedFile,url:location.href};
+        localSet({lastInsertedFile:insertedFile}).catch(report);
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      P.previewFile(document,insertedFile);
+    };
+    events.push([document,'click',attachmentPreview,true]);
     for(const [target,type,handler,capture] of events){target.addEventListener(type,handler,capture);uiCleanup.push(()=>target.removeEventListener(type,handler,capture));}
 
     bind($s("exportFormat"), "change",()=>localSet({exportFormat:$s("exportFormat").value}));
@@ -710,27 +1046,33 @@
       localSet({ businessContext: ctxInput.value }),
     );
     bind(snapInput, "input", () =>
-      localSet({ chatSnapshot: snapInput.value }),
+      localSet({ chatSnapshot: P.snapshotValue(snapInput) }),
     );
-
-    bind($s("compactConversation"), "change", async () => {
-      const compact = $s("compactConversation").checked;
+    const actionControls = ["capBtn","insBtn","scopeSelect","exportFormat","saveBtn"];
+    const lockActions = locked => {
+      for (const id of actionControls) $s(id).disabled = locked;
+      for (const field of [projInput,ctxInput,snapInput]) field.readOnly = locked;
+    };
+    async function currentCapture() {
       const data = await localGet(["originalCapture"]);
-      const update = { compactConversation: compact };
-      if (data.originalCapture) update.chatSnapshot = P.render(data.originalCapture, compact).text;
-      await localSet(update);
-      setStatus("Preview rebuilt from original; manual preview edits replaced.");
+      if (shownCapture !== data.originalCapture?.id) throw Error("The saved capture changed. Capture again and retry.");
+      return data;
+    }
+    bind($s("saveBtn"), "click", async () => {
+      lockActions(true);
+      try {
+        const {originalCapture} = await currentCapture();
+        const name = await P.saveMarkdown(document,projInput.value,ctxInput.value,P.snapshotValue(snapInput),originalCapture,false);
+        setStatus("Checked against the saved capture. Download requested for " + name,"ok");
+      } finally { lockActions(false); }
     });
-
-    const actionControls = ["capBtn", "insBtn", "copyBtn", "compactConversation", "scopeSelect", "exportFormat"];
-    const lockActions = locked => actionControls.forEach(id => { $s(id).disabled = locked; });
     // 1. Capture Chat + Silent Auto-Context
     bind($s("capBtn"), "click", async () => {
       lockActions(true);
       $s("capBtn").textContent = "Capturing…";
       setStatus("Reading chat & building context…");
       try {
-        const res = await capture({ messageLimit: scopeSelect.value, compactConversation: $s("compactConversation").checked });
+        const res = await capture({ messageLimit: scopeSelect.value, compactConversation: false });
         if (!res.ok) throw new Error(res.error);
         const proj = res.metadata?.title
           ? res.metadata.title.slice(0, 50)
@@ -741,28 +1083,27 @@
           chatSnapshot: res.snapshot,
           captureMetadata: res.metadata,
           originalCapture: res.original,
-          compactConversation: res.compact,
+          compactConversation: false,
         });
         setStatus(
-          `${res.verification} ${res.metadata.messages} of ${res.metadata.loadedMessages} loaded messages.${res.metadata.scopeNotice}${res.metadata.imageNotice || ""}${res.metadata.truncated ? " Older messages omitted at limit; originals retained." : ""} Loaded DOM only.`,
-          "ok",
+          `${res.verification} ${res.metadata.messages} of ${res.metadata.loadedMessages} loaded messages.${res.metadata.scopeNotice}${res.metadata.imageNotice || ""} Loaded DOM only.`,
+          res.unverified ? "" : "ok",
         );
       } catch (e) {
         setStatus(`${e.message || "Capture failed"} Previous saved capture was not updated.`, "err");
       } finally {
         lockActions(false);
-        $s("capBtn").textContent = "↓ Capture chat";
+        $s("capBtn").textContent = "Capture chat";
         if (!runtimeAlive()) retire();
       }
     });
 
-    // Both floating actions verify the current preview against saved originals.
+    // Both floating actions verify the saved capture before use.
     async function verifiedPayload() {
-      const data = await localGet(["originalCapture", "compactConversation"]);
-      P.checkSnapshot(snapInput.value, data.originalCapture, data.compactConversation);
-      const text = formatHandoffPayload(projInput.value, ctxInput.value, snapInput.value);
-      P.verify(text, data.originalCapture, data.compactConversation);
-      return { text: $s("exportFormat").value === "markdown" ? text : P.readable(text), data };
+      const data = await currentCapture();
+      const text = P.exportHandoff(projInput.value, ctxInput.value, P.snapshotValue(snapInput),
+        data.originalCapture, false, 'markdown');
+      return {text, data};
     }
     bind($s("insBtn"), "click", async () => {
       lockActions(true);
@@ -770,18 +1111,9 @@
         const {text} = await verifiedPayload();
         const res = await inject(text, {
           projectName: projInput.value,
-          compact: $s("compactConversation").checked,
-          exportFormat: $s("exportFormat").value,
+          compact: false,
         });
         setStatus(res.ok ? `${res.verification} Review & send.` : res.error, res.ok ? (res.unverified ? "" : "ok") : "err");
-      } catch(e) { setStatus(e.message, "err"); }
-      finally { lockActions(false); }
-    });
-    bind($s("copyBtn"), "click", async () => {
-      lockActions(true);
-      try {
-        const {text, data} = await verifiedPayload();
-        setStatus(await P.copy(text, data.originalCapture, data.compactConversation), "ok");
       } catch(e) { setStatus(e.message, "err"); }
       finally { lockActions(false); }
     });
@@ -789,20 +1121,24 @@
 
   const listener = (req, sender, respond) => {
     if (!runtimeAlive()) { retire(); respond({ok:false,error:reloadMessage}); return false; }
+    if (sender?.id !== chrome.runtime.id) return false;
     if (req?.action === "BRIDGE_PING") {
-      respond({ ok: true, version: "2.5.1" });
+      respond({ ok: true, version: chrome.runtime.getManifest().version });
       return false;
+    }
+    if (req?.action === 'PREVIEW_INSERTED_FILE') {
+      previewInsertedFile().then(respond).catch(error=>respond({ok:false,error:error.message}));
+      return true;
     }
     if (!["CAPTURE_CHAT", "INJECT_CONTEXT"].includes(req?.action)) return false;
     (async () =>
       req.action === "CAPTURE_CHAT" ? await capture(req) : await (async () => {
-        const data = await localGet(["originalCapture", "compactConversation", "chatSnapshot", "projectName", "exportFormat"]);
-        P.checkSnapshot(data.chatSnapshot || "", data.originalCapture, data.compactConversation);
-        P.verify(req.text, data.originalCapture, data.compactConversation);
+        const data = await localGet(["originalCapture", "chatSnapshot", "projectName"]);
+        P.checkSnapshot(data.chatSnapshot || "", data.originalCapture, false);
+        P.verify(req.text, data.originalCapture, false);
         return inject(req.text, {
           projectName: req.projectName ?? data.projectName,
-          compact: req.compact ?? data.compactConversation,
-          exportFormat: req.exportFormat ?? data.exportFormat,
+          compact: false,
         });
       })())()
       .then(respond)
