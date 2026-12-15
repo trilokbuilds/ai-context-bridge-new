@@ -13,7 +13,7 @@
     tab = null,
     ready = false,
     busy = false,
-    saveTimer = null;
+    statsTimer = null;
 
   const names = {
     "chatgpt.com": "ChatGPT",
@@ -36,10 +36,22 @@
     }
   };
 
-  const saveDebounced = (data) => {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => chrome.storage.local.set(data), 250);
-  };
+  // Save each field immediately. A shared timer used to drop the previous
+  // field and could overwrite a new capture after the popup had changed modes.
+  function saveEdit(data) {
+    chrome.storage.local.set(data).catch(error => status('Could not save edits. ' + error.message, 'error'));
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(() => {
+      if ('chatSnapshot' in data) P.updateOutline(snapshot,$("exportFormat").value);
+      savings();
+    }, 160);
+  }
+
+  function updateScopeNotice() {
+    const notice = $("scopeNotice");
+    notice.textContent = P.scopeNotice(original, $("messageLimit").value);
+    notice.hidden = !notice.textContent;
+  }
 
   const query = () =>
     new Promise((resolve) =>
@@ -63,9 +75,13 @@
       });
     });
 
-  function preview() {
+  function savings() {
+    $("charCount").textContent = '';
+  }
+  function refreshCaptureSummary() {
+    updateScopeNotice();
     P.updateOutline(snapshot, $("exportFormat").value);
-    $("charCount").textContent = P.compactStats(original, snapshot.value, $("compactConversation").checked, $("exportFormat").value);
+    savings();
     $("captureMeta").textContent = metadata
       ? `${metadata.provider}: ${metadata.messages} messages captured.${metadata.imageNotice || ""}`
       : "Floating icon is also active on AI tabs.";
@@ -73,9 +89,13 @@
 
   function buttons() {
     const isSup = Boolean(supported(tab));
-    for (const id of ["copyPromptBtn", "compactConversation", "messageLimit", "exportFormat"]) $(id).disabled = !ready || busy;
+    for (const id of ["messageLimit", "exportFormat"]) $(id).disabled = !ready || busy;
+    $("saveBtn").disabled = !ready || busy || !original;
+    for (const field of [projectName,business,snapshot]) field.readOnly = !ready || busy;
     $("captureBtn").disabled = !ready || busy || !isSup;
     $("injectBtn").disabled = !ready || busy || !isSup;
+    $('viewInsertedFile').hidden = !['Gemini','Claude'].includes(supported(tab));
+    $('viewInsertedFile').disabled = busy || !ready;
   }
 
   async function refresh() {
@@ -99,45 +119,44 @@
     if (ping?.version !== chrome.runtime.getManifest().version) {
       await chrome.scripting.executeScript({
         target: { tabId: target.id },
-        files: ["preservation.js", "content.js"],
+        files: ["markdown-preview.js", "preservation.js", "content.js"],
       });
     }
-    const res = await send(target.id, msg);
+    const res = await send(target.id, msg, msg.action === 'CAPTURE_CHAT' ? 380000 : 12000);
     if (!res?.ok)
       throw new Error(res?.error || "Failed to communicate with AI tab.");
     return res;
   }
 
-  function payload() {
+  function payload(format = 'markdown') {
     if (!business.value.trim() && !snapshot.value.trim())
       throw new Error("Capture a chat first.");
-    P.checkSnapshot(snapshot.value, original, $("compactConversation").checked);
-    const text = P.handoff(projectName.value, business.value, snapshot.value);
-    P.verify(text, original, $("compactConversation").checked);
-    return $("exportFormat").value === "markdown" ? text : P.readable(text);
+    return P.exportHandoff(projectName.value, business.value, P.snapshotValue(snapshot), original,
+      false, format);
   }
-  $("exportFormat").addEventListener("change",()=>{ preview(); chrome.storage.local.set({exportFormat:$("exportFormat").value}); });
-  $("compactConversation").addEventListener("change", async () => {
-    if (original) snapshot.value = P.render(original, $("compactConversation").checked).text;
-    await chrome.storage.local.set({ compactConversation: $("compactConversation").checked, chatSnapshot: snapshot.value });
-    preview();
-    status("Preview rebuilt from original; manual preview edits replaced.");
+  $("exportFormat").addEventListener("change",()=>{ refreshCaptureSummary(); chrome.storage.local.set({exportFormat:$("exportFormat").value}); });
+  projectName.addEventListener("input", () => saveEdit({projectName:projectName.value}));
+  business.addEventListener("input", () => saveEdit({businessContext:business.value}));
+  snapshot.addEventListener("input", () => {
+    saveEdit({chatSnapshot:P.snapshotValue(snapshot)});
+    status("Captured text edited. Capture again to restore the saved version.");
+  });
+  $("messageLimit").addEventListener("change", () => {
+    updateScopeNotice();
+    saveEdit({messageLimit:$("messageLimit").value});
   });
 
-  projectName.addEventListener("input", () =>
-    saveDebounced({ projectName: projectName.value }),
-  );
-  business.addEventListener("input", () =>
-    saveDebounced({ businessContext: business.value }),
-  );
-  snapshot.addEventListener("input", () => {
-    metadata = null;
-    preview();
-    saveDebounced({ chatSnapshot: snapshot.value, captureMetadata: null });
+
+  $("saveBtn").addEventListener("click", async () => {
+    if (busy || !original) return;
+    busy = true; buttons();
+    try {
+      const name = await P.saveMarkdown(document,projectName.value,business.value,
+        P.snapshotValue(snapshot),original,false);
+      status("Checked against the saved capture. Download requested for " + name, "success");
+    } catch (error) { status(error.message, "error"); }
+    finally { busy = false; buttons(); }
   });
-  $("messageLimit").addEventListener("change", () =>
-    chrome.storage.local.set({ messageLimit: $("messageLimit").value }),
-  );
 
   $("captureBtn").addEventListener("click", async () => {
     if (busy) return;
@@ -149,34 +168,30 @@
       const res = await request({
         action: "CAPTURE_CHAT",
         messageLimit: $("messageLimit").value,
-        compactConversation: $("compactConversation").checked,
+        compactConversation: false,
+      });
+      const project = res.metadata?.title?.slice(0,50) || projectName.value;
+      const context = res.autoContext || business.value;
+      // Keep the last usable capture if Chrome refuses a storage write.
+      await chrome.storage.local.set({
+        projectName:project, businessContext:context, chatSnapshot:res.snapshot,
+        captureMetadata:res.metadata, originalCapture:res.original, compactConversation:false,
       });
       original = res.original;
-      $("compactConversation").checked = res.compact;
-      snapshot.value = res.snapshot;
-      business.value = res.autoContext || business.value;
+      P.setSnapshot(snapshot, res.snapshot);
+      business.value = context;
+      projectName.value = project;
       metadata = res.metadata;
-      if (res.metadata?.title)
-        projectName.value = res.metadata.title.slice(0, 50);
-
-      await chrome.storage.local.set({
-        projectName: projectName.value,
-        businessContext: business.value,
-        chatSnapshot: snapshot.value,
-        captureMetadata: metadata,
-        originalCapture: original,
-        compactConversation: res.compact,
-      });
-      preview();
+      refreshCaptureSummary();
       status(
-        `${res.verification} ${metadata.messages} of ${metadata.loadedMessages ?? metadata.messages} loaded messages.${metadata.scopeNotice || ""}${metadata.truncated ? " Older messages omitted at limit; originals retained." : ""} Loaded DOM only.`,
-        "success",
+        `${res.verification} ${metadata.messages} of ${metadata.loadedMessages ?? metadata.messages} loaded messages.${metadata.scopeNotice || ""} Loaded DOM only.`,
+        res.unverified ? "info" : "success",
       );
     } catch (e) {
       status(`${e.message}${snapshot.value ? " Previous capture is still shown; it was not updated." : ""}`, "error");
     } finally {
       busy = false;
-      $("captureBtn").textContent = "↓ Capture chat";
+      $("captureBtn").textContent = "Capture chat";
       buttons();
     }
   });
@@ -188,10 +203,10 @@
     try {
       const res = await request({
         action: "INJECT_CONTEXT",
-        text: payload(),
+        text: payload('markdown'),
         projectName: projectName.value,
-        compact: $("compactConversation").checked,
-        exportFormat: $("exportFormat").value,
+        compact: false,
+        exportFormat: 'markdown',
       });
       status(`${res.verification} Review & send.`, res.unverified ? "info" : "success");
     } catch (e) {
@@ -202,16 +217,9 @@
     }
   });
 
-  $("copyPromptBtn").addEventListener("click", async () => {
-    if (busy) return;
-    busy = true; buttons();
-    try {
-      status(await P.copy(payload(), original, $("compactConversation").checked), "success");
-    } catch (e) {
-      status(e.message, "error");
-    } finally {
-      busy = false; buttons();
-    }
+  $('viewInsertedFile').addEventListener('click',async()=>{
+    try { status((await request({action:'PREVIEW_INSERTED_FILE'})).verification,'success'); }
+    catch (error) { status(error.message,'error'); }
   });
 
   chrome.storage.local.get(
@@ -222,20 +230,21 @@
       "messageLimit",
       "captureMetadata",
       "originalCapture",
-      "compactConversation",
       "exportFormat",
     ],
     (data) => {
       original = data.originalCapture || null;
-      $("exportFormat").value=data.exportFormat === "markdown" ? "markdown" : "readable";
-      $("compactConversation").checked = Boolean(data.compactConversation);
+      $("exportFormat").value=['readable','markdown'].includes(data.exportFormat) ? data.exportFormat : 'readable';
       projectName.value = data.projectName || "ContextBridge";
       business.value = data.businessContext || "";
-      snapshot.value = data.chatSnapshot || "";
+      const restored = data.originalCapture && data.compactConversation
+        ? P.render(data.originalCapture).text : data.chatSnapshot || "";
+      P.setSnapshot(snapshot,restored);
+      if (data.compactConversation) chrome.storage.local.set({chatSnapshot:restored,compactConversation:false});
       if (["4", "12", "all", "code"].includes(data.messageLimit))
         $("messageLimit").value = data.messageLimit === "code" ? "all" : data.messageLimit;
       metadata = data.captureMetadata || null;
-      preview();
+      refreshCaptureSummary();
       ready = true;
       refresh();
     },

@@ -1,8 +1,18 @@
 {
   "name": "ai-context-bridge",
-  "version": "2.5.1",
-  "description": "Capture conversations and code, then carry verified context files between ChatGPT, Gemini, and Claude.",
+  "version": "2.9.4",
+  "description": "Capture conversations and code, then carry context files between ChatGPT, Gemini, and Claude.",
   "scripts": {
-    "test": "node --test tests/preservation.test.cjs"
+    "test": "node --test tests/current.test.cjs",
+    "build:preview": "esbuild tools/markdown-preview.js --bundle --format=iife --loader:.css=text --outfile=markdown-preview.js --legal-comments=inline",
+    "pretest": "npm run build:preview"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1"
+  },
+  "dependencies": {
+    "dompurify": "3.5.1",
+    "marked": "18.4.1"
   }
 }
