@@ -394,7 +394,7 @@
     const previousFocus = document.activeElement;
     const dialog = document.createElement('dialog');
     dialog.id = 'cb-file-preview';
-    dialog.style.cssText = 'width:min(900px,90vw);max-height:85vh;padding:20px;border:1px solid #d6d0f0;border-radius:16px;background:#fff;color:#242335;box-shadow:0 20px 80px #0004;';
+    dialog.style.cssText = 'position:fixed;z-index:2147483646;width:min(900px,90vw);height:min(700px,75vh);min-width:320px;min-height:220px;max-width:95vw;max-height:90vh;resize:both;overflow:auto;padding:20px;border:1px solid #d6d0f0;border-radius:16px;background:#fff;color:#242335;box-shadow:0 20px 80px #0004;';
     dialog.setAttribute('aria-label','ContextBridge inserted file preview');
     const title = document.createElement('h2');
     title.textContent = file.filename;
@@ -403,7 +403,7 @@
     title.tabIndex = 0;
     title.setAttribute('aria-label',file.filename + '. Drag or use arrow keys to move preview.');
     const note = document.createElement('p');
-    note.textContent = 'Formatted Markdown preview. Drag the filename header to move this window.';
+    note.textContent = 'Formatted Markdown preview. Drag the filename to move; drag the lower-right corner to resize. The chat remains usable behind this window.';
     note.style.cssText = 'font:12px system-ui;color:#696779;';
     const close = document.createElement('button');
     close.textContent = 'Close preview';
@@ -411,7 +411,7 @@
     close.style.cssText = 'font:13px system-ui;padding:8px 12px;border:1px solid #d6d0f0;border-radius:8px;background:#efedfc;color:#4137ad;cursor:pointer;';
     const text = document.createElement('div');
     text.setAttribute('data-cb-markdown-preview','');
-    text.style.cssText = 'max-height:65vh;overflow:auto;padding:20px 14px;background:#fff;';
+    text.style.cssText = 'flex:1;min-height:0;overflow:auto;padding:20px 14px;background:#fff;';
     const shadow = text.attachShadow({mode:'closed'});
     const style = document.createElement('style');
     const renderer = globalThis.ContextBridgeMarkdown;
@@ -425,7 +425,9 @@
     dialog.addEventListener('close',()=>{dialog.remove();previousFocus?.focus();});
     dialog.append(title,note,close,text);
     document.body.append(dialog);
-    dialog.showModal();
+    dialog.show();
+    dialog.style.display = 'flex';
+    dialog.style.flexDirection = 'column';
     const view = document.defaultView;
     let drag = null;
     const place = (left, top) => {
@@ -436,6 +438,8 @@
       dialog.style.left = Math.max(0,Math.min(left,Math.max(0,view.innerWidth-rect.width))) + 'px';
       dialog.style.top = Math.max(0,Math.min(top,Math.max(0,view.innerHeight-rect.height))) + 'px';
     };
+    const initial = dialog.getBoundingClientRect();
+    place((view.innerWidth - initial.width) / 2, Math.max(0, (view.innerHeight - initial.height) / 2));
     title.addEventListener('pointerdown',event=>{
       if (event.button !== 0) return;
       const rect = dialog.getBoundingClientRect();

@@ -87,3 +87,21 @@ test('Gemini data-test-id sections extract both roles', () => {
   assert.equal(result[1].segments.map(s => s.text).join(''), 'Hey! How can I help you today?');
   dom.window.close();
 })
+test('inserted-file preview opens nonmodally and can be resized', () => {
+  const dom = new JSDOM('<button id="chat">Chat control</button>', {url:'https://claude.ai/chat/test'});
+  const {document, HTMLDialogElement} = dom.window;
+  let modalCalls = 0;
+  HTMLDialogElement.prototype.show = function () { this.open = true; };
+  HTMLDialogElement.prototype.showModal = function () { modalCalls++; this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new dom.window.Event('close')); };
+  globalThis.ContextBridgeMarkdown = {styles:'', render(doc) { return doc.createTextNode('Preview text'); }};
+  const dialog = P.previewFile(document, {filename:'test.md',text:'Preview text'});
+  assert.equal(modalCalls, 0);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.style.resize, 'both');
+  assert.notEqual(document.getElementById('chat').inert, true);
+  dialog.close();
+  assert.equal(document.getElementById('cb-file-preview'), null);
+  delete globalThis.ContextBridgeMarkdown;
+  dom.window.close();
+});
