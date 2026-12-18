@@ -84,7 +84,7 @@
     const usable = (el) => !el.closest('[hidden], [aria-hidden="true"], #cb-floating-host, nav, aside, [role="navigation"], [contenteditable="true"]') &&
       getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
     if (name === "Gemini") {
-      let nodes = Array.from(root.querySelectorAll("user-query, model-response")).filter(usable);
+      let nodes = Array.from(root.querySelectorAll("user-query, section[data-test-id='user-query'], section[data-test-id='model-response'], model-response")).filter(usable);
       if (!nodes.length) nodes = Array.from(root.querySelectorAll(
         "message-content, [data-message-author-role]",
       )).filter(usable);
@@ -141,7 +141,7 @@
     if (name === "Claude") {
       return node.closest(`${claudeUser}, ${claudeAssistant}`)?.matches(claudeUser) ? "user" : "assistant";
     }
-    return node.matches('user-query, [data-testid="user-message"], .font-user-message') ? "user" : "assistant";
+    return node.matches('user-query, [data-test-id="user-query"], [data-testid="user-message"], .font-user-message') ? "user" : "assistant";
   }
 
   function messages() {
@@ -359,7 +359,7 @@
   }
 
   let scanning = false;
-  async function collectHistory(name, mode, captureUrl, expected = []) {
+  async function collectHistory(name, mode, captureUrl, expected = [], overrideBaseline = false) {
     if (scanning) throw Error('History is already being checked. Wait for it to finish.');
     scanning = true;
     try {
@@ -369,7 +369,7 @@
       const differs = expected.length && (actual.length !== expected.length || !first.staticView &&
         expected.some((m,i)=>canonical(m) !== canonical(actual[i])));
       let previousCount = 0;
-      if (mode === 'all' && !expected.length && typeof localGet === 'function') {
+      if (mode === 'all' && !expected.length && !overrideBaseline && typeof localGet === 'function') {
         const {captureMetadata:prev} = await localGet(['captureMetadata']);
         if (prev?.scope === 'all' && prev.url === captureUrl.split(/[?#]/)[0] &&
             !prev.scopeNotice && new URL(captureUrl).pathname !== '/') previousCount = prev.messages;
@@ -379,7 +379,7 @@
       await sleep(550);
       if (location.href !== captureUrl) throw Error('Chat changed while loading history.');
       const second = await scanHistory(name, mode, captureUrl, true, deadline);
-      if (previousCount && (second.gap || second.interrupted))
+      if ((previousCount || overrideBaseline) && (second.gap || second.interrupted))
         throw Error('History still has a gap after retrying. Previous capture kept.');
       if (second.messages.length < previousCount)
         throw Error('Loaded only ' + second.messages.length + ' messages compared with ' + previousCount + ' last time. Previous capture kept. Check for missing history or a changed conversation branch.');
@@ -426,7 +426,7 @@
       return { ok: false, error: "Chat is still loading or generating. Wait for it to finish, then capture again." };
     }
 
-    const collected = await collectHistory(name, mode, captureUrl);
+    const collected = await collectHistory(name, mode, captureUrl, [], rawMode === 'all-replace');
     if (collected.interrupted || loadingHistory()) throw Error('History did not finish loading. The previous capture was kept.');
     const found = collected.messages;
     if (!found.length) {
@@ -471,7 +471,7 @@
       messages: original.exportIds.length,
       loadedMessages: found.length,
       truncated: false,
-      scope: rawMode,
+      scope: mode,
       scopeNotice: collected.gap ? ' Loaded pages did not overlap. Some messages may be missing.' : selected.length < found.length
         ? " Select All messages (load history) to include the earlier loaded messages." : "",
     };
@@ -884,7 +884,7 @@
           <select id="scopeSelect" title="Select messages to capture">
             <option value="12">Last 12 messages (fast)</option>
             <option value="4">Last 4 messages</option>
-            <option value="all">All messages (load history)</option>
+            <option value="all">All messages (load history)</option><option value="all-replace">All messages (replace saved baseline)</option>
           </select>
           <div id="scopeNotice" role="status" hidden></div>
           <button class="btn btn-cap" id="capBtn">Capture chat</button>
@@ -951,7 +951,7 @@
         scopeSelect.value = data.messageLimit === "code" ? "all" : data.messageLimit;
       }
       const notice = $s("scopeNotice");
-      notice.textContent = P.scopeNotice(data.originalCapture,scopeSelect.value);
+      notice.textContent = [typeof data.originalCapture?.url === "string" && data.originalCapture.url.split(/[?#]/)[0] !== location.href.split(/[?#]/)[0] ? "Saved capture is from another chat. Capture this chat to replace it." : "", P.scopeNotice(data.originalCapture,scopeSelect.value)].filter(Boolean).join(" ");
       notice.hidden = !notice.textContent;
     };
     $s('viewFileBtn').hidden = !['Gemini','Claude'].includes(provider());
@@ -1072,12 +1072,12 @@
       $s("capBtn").textContent = "Capturing…";
       setStatus("Reading chat & building context…");
       try {
-        const res = await capture({ messageLimit: scopeSelect.value, compactConversation: false });
+        const requestedScope = scopeSelect.value; if (requestedScope === "all-replace") { scopeSelect.value = "all"; localSet({messageLimit:"all"}).catch(report); } const res = await capture({ messageLimit: requestedScope, compactConversation: false });
         if (!res.ok) throw new Error(res.error);
         const proj = res.metadata?.title
           ? res.metadata.title.slice(0, 50)
           : projInput.value || "ContextBridge";
-        await localSet({
+        await localSet({...(requestedScope === "all-replace" ? { previousCaptureBackup: await localGet(["projectName", "businessContext", "chatSnapshot", "captureMetadata", "originalCapture", "compactConversation"]) } : {}),
           projectName: proj,
           businessContext: res.autoContext,
           chatSnapshot: res.snapshot,

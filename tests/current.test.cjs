@@ -46,3 +46,44 @@ test('all captured messages and code survive export and Readable view', async ()
   assert.equal(dom.window.document.querySelectorAll('.cb-message-index button').length,2);
   dom.window.close();
 });
+test('ChatGPT fallback extracts both message roles', () => {
+  const dom = new JSDOM('<main><div class="group/user-message"><div data-message-id="u1">Hello</div></div><div data-chatgpt-assistant-response data-message-id="a1"><p>Hi</p></div></main>', {url:'https://chatgpt.com/c/test', runScripts:'outside-only'});
+  const win = dom.window;
+  win.ContextBridgePreserve = P;
+  win.chrome = {runtime:{id:'test', onMessage:{addListener(){}}}};
+  const source = fs.readFileSync(require.resolve('../content.js'), 'utf8').replace('mountFloatingWidget();', 'globalThis.testMessages = messages; ');
+  win.eval(source);
+  const result = win.testMessages();
+  assert.deepEqual(Array.from(result, m => m.role), ['user', 'assistant']);
+  assert.match(result[0].segments.map(s => s.text).join(''), /Hello/);
+  assert.match(result[1].segments.map(s => s.text).join(''), /Hi/);
+  dom.window.close();
+})
+test('replacement bypasses stale count but rejects gaps', async () => {
+  const url = 'https://chatgpt.com/c/test';
+  const dom = new JSDOM('<main></main>', {url, runScripts:'outside-only'});
+  const win = dom.window;
+  win.ContextBridgePreserve = P;
+  win.chrome = {runtime:{id:'test', onMessage:{addListener(){}}}, storage:{local:{get:async()=>({captureMetadata:{scope:'all',url,messages:10}})}}};
+  const source = fs.readFileSync(require.resolve('../content.js'), 'utf8').replace('mountFloatingWidget();', 'scanHistory = async () => globalThis.testScan; globalThis.testCollect = collectHistory;');
+  win.eval(source);
+  win.testScan = {messages:Array.from({length:6},()=>({})), complete:true, gap:false, interrupted:false};
+  await assert.rejects(win.testCollect('ChatGPT','all',url), /Loaded only 6/);
+  assert.equal((await win.testCollect('ChatGPT','all',url,[],true)).messages.length,6);
+  win.testScan = {...win.testScan, gap:true};
+  await assert.rejects(win.testCollect('ChatGPT','all',url,[],true), /gap/);
+  dom.window.close();
+})
+test('Gemini data-test-id sections extract both roles', () => {
+  const dom = new JSDOM('<main><article aria-label="Conversation"><div data-testid="latest-turn-exchange"><section aria-label="You" data-test-id="user-query"><div data-testid="user-prompt-content"><p>hi</p></div></section><section aria-label="Gemini" data-test-id="model-response"><div data-inline-copy-host><p>Hey! How can I help you today?</p></div><button>Like</button></section></div></article></main>', {url:'https://gemini.google.com/app/test', runScripts:'outside-only'});
+  const win = dom.window;
+  win.ContextBridgePreserve = P;
+  win.chrome = {runtime:{id:'test', onMessage:{addListener(){}}}};
+  const source = fs.readFileSync(require.resolve('../content.js'),'utf8').replace('mountFloatingWidget();', 'globalThis.testMessages = messages;');
+  win.eval(source);
+  const result = win.testMessages();
+  assert.deepEqual(Array.from(result, m => m.role), ['user','assistant']);
+  assert.equal(result[0].segments.map(s => s.text).join(''), 'hi');
+  assert.equal(result[1].segments.map(s => s.text).join(''), 'Hey! How can I help you today?');
+  dom.window.close();
+})

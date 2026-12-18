@@ -40,13 +40,14 @@
         <select id="messageLimit" aria-label="Messages to capture">
           <option value="12">Last 12 messages (fast)</option>
           <option value="4">Last 4 messages</option>
-          <option value="all">All messages (load history)</option>
+          <option value="all">All messages (load history)</option><option value="all-replace">All messages (replace saved baseline)</option>
         </select>
         <button class="btn-capture" id="captureBtn" disabled>
           Capture chat
         </button>
       </div>
       <p id="scopeNotice" role="status" hidden></p>
+      <p id="captureWarning" role="status" hidden style="color:#7c2d12;background:#ffedd5;padding:8px;border-radius:6px;font-size:12px"></p>
       <label>View format <select id="exportFormat"><option value="readable">Readable text</option><option value="markdown">Markdown</option></select></label>
       <label for="chatSnapshot">Captured chat</label>
       <textarea

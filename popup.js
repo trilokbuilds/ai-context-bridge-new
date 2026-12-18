@@ -78,7 +78,9 @@
   function savings() {
     $("charCount").textContent = '';
   }
+  function updateCaptureWarning() { const savedUrl = original?.url || metadata?.url; const currentUrl = tab?.url; const different = Boolean(savedUrl && currentUrl && supported(tab) && savedUrl.split(/[?#]/)[0] !== currentUrl.split(/[?#]/)[0]); $("captureWarning").hidden = !different; $("captureWarning").textContent = different ? "Saved capture is from another chat. Capture this chat to replace it, or review before inserting." : ""; }
   function refreshCaptureSummary() {
+    updateCaptureWarning();
     updateScopeNotice();
     P.updateOutline(snapshot, $("exportFormat").value);
     savings();
@@ -100,6 +102,7 @@
 
   async function refresh() {
     tab = await query();
+    updateCaptureWarning();
     const name = supported(tab);
     $("providerName").textContent = name || "Open AI tab";
     $("connection").classList.toggle("ready", Boolean(name));
@@ -165,15 +168,15 @@
     $("captureBtn").textContent = "Capturing…";
     status("Capturing chat & generating context…");
     try {
-      const res = await request({
+      const requestedScope = $("messageLimit").value; if (requestedScope === "all-replace") { $("messageLimit").value = "all"; saveEdit({messageLimit:"all"}); } const res = await request({
         action: "CAPTURE_CHAT",
-        messageLimit: $("messageLimit").value,
+        messageLimit: requestedScope,
         compactConversation: false,
       });
       const project = res.metadata?.title?.slice(0,50) || projectName.value;
       const context = res.autoContext || business.value;
       // Keep the last usable capture if Chrome refuses a storage write.
-      await chrome.storage.local.set({
+      await chrome.storage.local.set({...(requestedScope === "all-replace" ? { previousCaptureBackup: await chrome.storage.local.get(["projectName", "businessContext", "chatSnapshot", "captureMetadata", "originalCapture", "compactConversation"]) } : {}),
         projectName:project, businessContext:context, chatSnapshot:res.snapshot,
         captureMetadata:res.metadata, originalCapture:res.original, compactConversation:false,
       });
