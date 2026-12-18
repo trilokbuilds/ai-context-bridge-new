@@ -76,7 +76,7 @@
   // Attribute token selectors avoid JavaScript/CSS double-escaping of slashes.
   const chatGPTUser = '[data-message-author-role="user"], [class~="group/user-message"], .bg-user-message';
   const chatGPTAssistant = '[data-message-author-role="assistant"], [data-chatgpt-assistant-response], [class^="MarkdownRoot-"], [class*=" MarkdownRoot-"]';
-  const chatGPTTurn = '[data-testid^="conversation-turn-"], [data-turn]';
+  const chatGPTTurn = '[data-testid^="conversation-turn-"], [data-turn], [data-message-role="user"], [data-message-role="assistant"]';
   const claudeUser = '[data-cds="UserMessage"], [data-testid="user-message"], [data-testid="user-message-content"], .font-user-message';
   const claudeAssistant = '[data-testid="assistant-message"], .font-claude-message, .font-claude-response';
 
@@ -130,7 +130,7 @@
   }
 
   function messageRole(node, name) {
-    const explicit = node.getAttribute("data-message-author-role") || node.getAttribute("data-turn");
+    const explicit = node.getAttribute("data-message-role") || node.getAttribute("data-message-author-role") || node.getAttribute("data-turn");
     if (explicit === "user" || explicit === "assistant") return explicit;
     if (name === "ChatGPT") {
       const owner = node.closest(`${chatGPTUser}, ${chatGPTAssistant}, [data-turn="user"], [data-turn="assistant"]`);
