@@ -23,7 +23,7 @@ test('popup and floating panel retain capture, views, save, insertion and no ret
 });
 
 test('all captured messages and code survive export and Readable view', async () => {
-  const code = '\r\n\tconst exact = "code";  \r\n\r\n';
+  const code = '\r\n\tconst exact = "✓";  \r\n\r\n';
   const original = {schema:1,id:'current',provider:'ChatGPT',budget:1000000,preserveTurns:true,
     exportIds:['m1','m2'],messages:await P.sealMessages([
       {id:'m1',role:'user',segments:[{kind:'prose',text:'Keep everything.'}]},
