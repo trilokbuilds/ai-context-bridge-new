@@ -2,6 +2,14 @@
 
 A Chromium extension for capturing conversations from ChatGPT, Gemini and Claude and attaching the captured context as a Markdown file.
 
+## Install from GitHub
+
+1. On the repository page, choose Code > Download ZIP and extract the ZIP.
+2. In Chrome 109 or newer, open chrome://extensions and turn on Developer mode.
+3. Click Load unpacked and select the extracted folder containing manifest.json, not the ZIP.
+
+The bundled viewer is included; Node.js and npm are not needed to install. Unpacked extensions do not update automatically.
+
 ## Use
 
 1. Load this folder as an unpacked extension in your browser's extension page.
