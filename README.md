@@ -18,6 +18,8 @@ The bundled viewer is included; Node.js and npm are not needed to install. Unpac
 4. Review the numbered messages in Readable text or Markdown, edit the project context if needed, and use Save Markdown or Insert into AI. The file is attached for you to review and send; it is not sent automatically.
 5. Gemini and Claude also offer View inserted file. PDF, image and other file contents are not copied; upload those originals in the destination chat.
 
+In View inserted file, drag the filename header to move the preview and drag the visible lower-right corner grip to resize it freely. Half screen uses half the browser width and the available height; Quarter screen uses half the width and half the height. You can also focus the grip and use arrow keys to resize. The chat behind the preview stays usable.
+
 Capture reads the loaded conversation and attempts to load earlier history. If pages do not overlap, the capture reports a possible gap. Exact code and captured text are checked against the saved original during export and insertion. This internal integrity check does not prove that the provider loaded all history.
 
 Verify and Compact have been removed, along with the local compression model, native host and startup scripts. Existing compact captures return to their saved full text when the extension is reloaded. Reload the unpacked extension and refresh each open AI tab after updating.

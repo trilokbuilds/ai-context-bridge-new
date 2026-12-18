@@ -394,21 +394,35 @@
     const previousFocus = document.activeElement;
     const dialog = document.createElement('dialog');
     dialog.id = 'cb-file-preview';
-    dialog.style.cssText = 'position:fixed;z-index:2147483646;width:min(900px,90vw);height:min(700px,75vh);min-width:320px;min-height:220px;max-width:95vw;max-height:90vh;resize:both;overflow:auto;padding:20px;border:1px solid #d6d0f0;border-radius:16px;background:#fff;color:#242335;box-shadow:0 20px 80px #0004;';
+    dialog.style.cssText = 'position:fixed;box-sizing:border-box;z-index:2147483646;width:min(900px,90vw);height:min(700px,75vh);min-width:min(280px,95vw);min-height:min(220px,90vh);max-width:95vw;max-height:90vh;resize:both;overflow:hidden;padding:16px;border:1px solid #d6d0f0;border-radius:16px;background:#fff;color:#242335;box-shadow:0 20px 80px #0004;';
     dialog.setAttribute('aria-label','ContextBridge inserted file preview');
+    dialog.style.maxWidth = 'calc(100vw - 16px)';
+    dialog.style.maxHeight = 'calc(100vh - 16px)';
     const title = document.createElement('h2');
     title.textContent = file.filename;
     title.style.cssText = 'font:600 16px system-ui;overflow-wrap:anywhere;margin:0 0 10px;padding:8px 0;cursor:move;touch-action:none;user-select:none;';
     title.title = 'Drag to move preview';
     title.tabIndex = 0;
     title.setAttribute('aria-label',file.filename + '. Drag or use arrow keys to move preview.');
+    title.style.flexShrink = '0';
     const note = document.createElement('p');
-    note.textContent = 'Formatted Markdown preview. Drag the filename to move; drag the lower-right corner to resize. The chat remains usable behind this window.';
+    note.textContent = 'Drag the filename to move. Drag the corner grip to resize, or choose a screen size. You can keep using the chat behind this window.';
     note.style.cssText = 'font:12px system-ui;color:#696779;';
+    note.style.flexShrink = '0';
     const close = document.createElement('button');
     close.textContent = 'Close preview';
     close.type = 'button';
     close.style.cssText = 'font:13px system-ui;padding:8px 12px;border:1px solid #d6d0f0;border-radius:8px;background:#efedfc;color:#4137ad;cursor:pointer;';
+    const controls = document.createElement('div');
+    controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;flex-shrink:0;';
+    const half = close.cloneNode(false), quarter = close.cloneNode(false);
+    half.textContent = 'Half screen'; quarter.textContent = 'Quarter screen';
+    controls.append(half,quarter,close);
+    const grip = document.createElement('button');
+    grip.type = 'button'; grip.textContent = '◢';
+    grip.setAttribute('aria-label','Resize file preview');
+    grip.title = 'Drag to resize, or use arrow keys';
+    grip.style.cssText = 'flex-shrink:0;align-self:flex-end;width:28px;height:28px;padding:0;border:0;background:#efedfc;color:#4137ad;border-radius:5px;cursor:nwse-resize;touch-action:none;user-select:none;font:20px system-ui;';
     const text = document.createElement('div');
     text.setAttribute('data-cb-markdown-preview','');
     text.style.cssText = 'flex:1;min-height:0;overflow:auto;padding:20px 14px;background:#fff;';
@@ -423,7 +437,7 @@
     shadow.append(style,article);
     close.addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{dialog.remove();previousFocus?.focus();});
-    dialog.append(title,note,close,text);
+    dialog.append(title,note,controls,text,grip);
     document.body.append(dialog);
     dialog.show();
     dialog.style.display = 'flex';
@@ -440,6 +454,40 @@
     };
     const initial = dialog.getBoundingClientRect();
     place((view.innerWidth - initial.width) / 2, Math.max(0, (view.innerHeight - initial.height) / 2));
+    // Use an explicit grip because native CSS resize corners can be tiny or
+    // obscured by the provider's page styles. Keep resizing inside the viewport.
+    const sizeTo = (width, height) => {
+      const rect = dialog.getBoundingClientRect();
+      const availableWidth = Math.max(1, view.innerWidth - Math.max(0,rect.left) - 8);
+      const availableHeight = Math.max(1, view.innerHeight - Math.max(0,rect.top) - 8);
+      dialog.style.width = Math.min(availableWidth, Math.max(Math.min(280,availableWidth),width)) + 'px';
+      dialog.style.height = Math.min(availableHeight, Math.max(Math.min(220,availableHeight),height)) + 'px';
+    };
+    const screenSize = fraction => {
+      place(8,8);
+      sizeTo((view.innerWidth - 24) / 2, fraction === 'half' ? view.innerHeight - 16 : (view.innerHeight - 24) / 2);
+    };
+    half.addEventListener('click',()=>screenSize('half'));
+    quarter.addEventListener('click',()=>screenSize('quarter'));
+    let sizing = null;
+    grip.addEventListener('pointerdown',event=>{
+      if (event.button !== 0) return;
+      const rect = dialog.getBoundingClientRect();
+      sizing = {id:event.pointerId,x:event.clientX,y:event.clientY,width:rect.width,height:rect.height};
+      grip.setPointerCapture?.(event.pointerId);
+      event.preventDefault(); event.stopPropagation();
+    });
+    grip.addEventListener('pointermove',event=>{
+      if (sizing && sizing.id === event.pointerId) sizeTo(sizing.width+event.clientX-sizing.x,sizing.height+event.clientY-sizing.y);
+    });
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) grip.addEventListener(type,()=>{sizing=null;});
+    grip.addEventListener('keydown',event=>{
+      const directions={ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]};
+      if (!directions[event.key]) return;
+      event.preventDefault(); event.stopPropagation();
+      const rect=dialog.getBoundingClientRect(),[x,y]=directions[event.key];
+      sizeTo(rect.width+x,rect.height+y);
+    });
     title.addEventListener('pointerdown',event=>{
       if (event.button !== 0) return;
       const rect = dialog.getBoundingClientRect();

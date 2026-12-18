@@ -89,6 +89,8 @@ test('Gemini data-test-id sections extract both roles', () => {
 })
 test('inserted-file preview opens nonmodally and can be resized', () => {
   const dom = new JSDOM('<button id="chat">Chat control</button>', {url:'https://claude.ai/chat/test'});
+  const errors = [];
+  dom.window.addEventListener('error', event => { errors.push(event.error); event.preventDefault(); });
   const {document, HTMLDialogElement} = dom.window;
   let modalCalls = 0;
   HTMLDialogElement.prototype.show = function () { this.open = true; };
@@ -100,6 +102,28 @@ test('inserted-file preview opens nonmodally and can be resized', () => {
   assert.equal(dialog.open, true);
   assert.equal(dialog.style.resize, 'both');
   assert.notEqual(document.getElementById('chat').inert, true);
+  // Give the layout-free DOM actual bounds so movement and sizing constraints
+  // are exercised through the same controls used in the browser.
+  dialog.getBoundingClientRect = () => ({left:parseFloat(dialog.style.left)||0, top:parseFloat(dialog.style.top)||0,
+    width:parseFloat(dialog.style.width)||900, height:parseFloat(dialog.style.height)||700});
+  const buttons = Array.from(dialog.querySelectorAll('button'));
+  buttons.find(button=>button.textContent === 'Half screen').click();
+  assert.equal(dialog.style.width, '500px');
+  assert.equal(dialog.style.height, '752px');
+  buttons.find(button=>button.textContent === 'Quarter screen').click();
+  assert.equal(dialog.style.width, '500px');
+  assert.equal(dialog.style.height, '372px');
+  const grip = dialog.querySelector('[aria-label="Resize file preview"]');
+  grip.dispatchEvent(new dom.window.MouseEvent('pointerdown',{button:0,clientX:500,clientY:372}));
+  grip.dispatchEvent(new dom.window.MouseEvent('pointermove',{clientX:600,clientY:472}));
+  assert.equal(dialog.style.width, '600px');
+  assert.equal(dialog.style.height, '472px');
+  grip.dispatchEvent(new dom.window.Event('pointerup'));
+  grip.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowLeft',cancelable:true}));
+  assert.equal(dialog.style.width, '580px');
+  grip.dispatchEvent(new dom.window.MouseEvent('pointermove',{clientX:800,clientY:600}));
+  assert.equal(dialog.style.width, '580px');
+  assert.deepEqual(errors, []);
   dialog.close();
   assert.equal(document.getElementById('cb-file-preview'), null);
   delete globalThis.ContextBridgeMarkdown;
